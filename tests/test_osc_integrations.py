@@ -49,7 +49,7 @@ async def test_osc22_sets_the_pointer_shape():
         await pilot.pause()
         assert term.styles.pointer == "pointer"
 
-        term.board.parser.feed("\x1b]22;definitely-not-a-shape\x07")
+        term.board.parser.feed("\x1b]22;\x07")  # empty: the chrome's own shape
         await pilot.pause()
         assert term.styles.pointer == "default"
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from textual.app import App, ComposeResult
 
-from conftest import CaptureConnection, drag, wait_for
+from bittty import MemoryConnection
+from conftest import drag, wait_for
 
 from textual_tty import Terminal, TerminalWindow
 from textual_tty.window import ResizeGrip, TitleBar
@@ -98,10 +99,10 @@ async def test_window_position_query_reports_the_dragged_position():
         window = app.query_one(TerminalWindow)
         board = window.terminal.board
         await drag(pilot, TitleBar, (7, 4))
-        capture = CaptureConnection()
-        board.pty = capture
+        capture = MemoryConnection()
+        board.host.attach(capture)
         board.parser.feed("\x1b[13t")
-        assert capture.data == f"\x1b[3;{window.offset.x};{window.offset.y}t"
+        assert capture.text == f"\x1b[3;{window.offset.x};{window.offset.y}t"
         assert (window.offset.x, window.offset.y) != (0, 0)
 
 

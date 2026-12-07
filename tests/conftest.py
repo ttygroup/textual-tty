@@ -30,26 +30,6 @@ class TerminalApp(App):
         self.exit_codes.append(message.exit_code)
 
 
-class CaptureConnection:
-    """A capture jack for the host port: collects bytes headed to the child."""
-
-    def __init__(self) -> None:
-        self.written: list[str] = []
-
-    def write(self, data: str) -> None:
-        self.written.append(data)
-
-    def flush(self) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
-
-    @property
-    def data(self) -> str:
-        return "".join(self.written)
-
-
 async def drag(pilot, selector, delta) -> None:
     """Press at the widget's origin, move by delta, release at the end position.
 

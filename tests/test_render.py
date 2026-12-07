@@ -54,7 +54,7 @@ async def test_cursor_renders_in_cursor_colour_when_focused():
         term.focus()
         await pilot.pause()
         term.board.parser.feed("abc")
-        assert (term.board.cursor.x, term.board.cursor.y) == (3, 0)
+        assert term.port.cursor == (3, 0)
         cursor_rgb = term.board.palette.cursor
         strip = term.render_line(0)
         cursor_segment = strip._segments[1]  # after the "abc" run
@@ -87,7 +87,7 @@ async def test_blinking_cursor_phase_hides_cursor():
         term.focus()
         await pilot.pause()
         term.board.parser.feed("x\x1b[1 q")  # DECSCUSR 1: blinking block
-        assert term.board.modes.cursor_blinking
+        assert term.port.cursor_blinking
         term._cursor_phase = False  # the half-period the timer toggles into
         strip = term.render_line(0)
         assert all(not (segment.style and segment.style.bgcolor) for segment in strip._segments)
@@ -121,13 +121,13 @@ async def test_sync_output_holds_repaints():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        seen = term._seen_gen
+        seen = term._chrome._seen_gen
         term.feed("\x1b[?2026hheld text")  # the production feed path marks dirty
         await pilot.pause(0.1)
-        assert term._seen_gen == seen  # ticks passed, no observation happened
+        assert term._chrome._seen_gen == seen  # ticks passed, no observation happened
         term.feed("\x1b[?2026l")
         await pilot.pause(0.1)
-        assert term._seen_gen > seen
+        assert term._chrome._seen_gen > seen
         assert "held text" in term.render_line(0).text
 
 
@@ -136,7 +136,7 @@ async def test_tick_repaints_only_dirty_rows():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()  # let the startup frames settle
-        page = term.board.blitter.current_buffer
+        page = term.port.page
         seen = page.observe()
         term.board.parser.feed("\x1b[5;1Hxyz")
-        assert page.dirty_rows(seen) == [4]
+        assert page.changed_rows(seen) == [4]

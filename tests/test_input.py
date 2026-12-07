@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from textual import events
 
-from conftest import CaptureConnection, TerminalApp
+from bittty import MemoryConnection
+from conftest import TerminalApp
 
 from textual_tty import Terminal
 
@@ -13,8 +14,8 @@ async def _terminal_with_capture(app, pilot):
     term = app.query_one(Terminal)
     term.focus()
     await pilot.pause()
-    capture = CaptureConnection()
-    term.board.pty = capture  # swap the transmit pin; the child keeps sleeping
+    capture = MemoryConnection()
+    term.board.host.attach(capture)  # swap the transmit pin; the child keeps sleeping
     return term, capture
 
 
@@ -23,7 +24,15 @@ async def test_keys_are_encoded_by_the_board():
     async with app.run_test(size=(40, 10)) as pilot:
         term, capture = await _terminal_with_capture(app, pilot)
         await pilot.press("a", "enter", "up", "home", "f5", "ctrl+c", "backspace")
-        assert capture.data == "a\r\x1b[A\x1b[H\x1b[15~\x03\x7f"
+        assert capture.text == "a\r\x1b[A\x1b[H\x1b[15~\x03\x7f"
+
+
+async def test_shifted_letters_space_and_alt_are_encoded_by_the_board():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        term, capture = await _terminal_with_capture(app, pilot)
+        await pilot.press("A", "space", "alt+x", "shift+tab")
+        assert capture.text == "A \x1bx\x1b[Z"
 
 
 async def test_tab_stays_in_the_terminal():
@@ -31,7 +40,7 @@ async def test_tab_stays_in_the_terminal():
     async with app.run_test(size=(40, 10)) as pilot:
         term, capture = await _terminal_with_capture(app, pilot)
         await pilot.press("tab")
-        assert capture.data == "\t"
+        assert capture.text == "\t"
         assert app.focused is term  # tab must not move Textual focus
 
 
@@ -41,12 +50,12 @@ async def test_mouse_reports_only_when_child_enables_tracking():
         term, capture = await _terminal_with_capture(app, pilot)
 
         await pilot.click(Terminal, offset=(5, 3))
-        assert capture.data == ""  # tracking off: the child hears nothing
+        assert capture.text == ""  # tracking off: the child hears nothing
 
         term.board.parser.feed("\x1b[?1000h\x1b[?1006h")
         await pilot.click(Terminal, offset=(5, 3))
-        assert "\x1b[<0;6;4M" in capture.data  # SGR press, 1-based coords
-        assert "\x1b[<0;6;4m" in capture.data  # SGR release
+        assert "\x1b[<0;6;4M" in capture.text  # SGR press, 1-based coords
+        assert "\x1b[<0;6;4m" in capture.text  # SGR release
 
 
 async def test_focus_reports_when_child_enables_1004():
@@ -58,8 +67,8 @@ async def test_focus_reports_when_child_enables_1004():
         await pilot.pause()
         term.focus()
         await pilot.pause()
-        assert "\x1b[O" in capture.data
-        assert "\x1b[I" in capture.data
+        assert "\x1b[O" in capture.text
+        assert "\x1b[I" in capture.text
 
 
 async def test_paste_is_raw_without_bracketed_mode():
@@ -68,7 +77,7 @@ async def test_paste_is_raw_without_bracketed_mode():
         term, capture = await _terminal_with_capture(app, pilot)
         term.post_message(events.Paste("hello world"))
         await pilot.pause()
-        assert capture.data == "hello world"
+        assert capture.text == "hello world"
 
 
 async def test_paste_is_bracketed_when_child_enables_2004():
@@ -78,7 +87,7 @@ async def test_paste_is_bracketed_when_child_enables_2004():
         term.board.parser.feed("\x1b[?2004h")
         term.post_message(events.Paste("hello"))
         await pilot.pause()
-        assert capture.data == "\x1b[200~hello\x1b[201~"
+        assert capture.text == "\x1b[200~hello\x1b[201~"
 
 
 async def test_wheel_reports_when_child_tracks_mouse():
@@ -91,7 +100,7 @@ async def test_wheel_reports_when_child_tracks_mouse():
         await pilot.mouse_down(Terminal, offset=(5, 3), button=4)  # wheel-up in Textual terms
         term.post_message(events.MouseScrollUp(term, 5, 3, 0, 0, 0, False, False, False))
         await pilot.pause()
-        assert "\x1b[<64;6;4M" in capture.data
+        assert "\x1b[<64;6;4M" in capture.text
 
 
 async def test_wheel_becomes_arrows_in_alternate_scroll():
@@ -101,7 +110,7 @@ async def test_wheel_becomes_arrows_in_alternate_scroll():
         term.board.parser.feed("\x1b[?1049h\x1b[?1007h")  # alt screen + alternate scroll
         term.post_message(events.MouseScrollDown(term, 5, 3, 0, 0, 0, False, False, False))
         await pilot.pause()
-        assert capture.data == "\x1b[B\x1b[B\x1b[B"
+        assert capture.text == "\x1b[B"  # the board sends an arrow a notch
 
 
 async def test_wheel_is_silent_when_nothing_wants_it():
@@ -110,4 +119,4 @@ async def test_wheel_is_silent_when_nothing_wants_it():
         term, capture = await _terminal_with_capture(app, pilot)
         term.post_message(events.MouseScrollDown(term, 5, 3, 0, 0, 0, False, False, False))
         await pilot.pause()
-        assert capture.data == ""
+        assert capture.text == ""

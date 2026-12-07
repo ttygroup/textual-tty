@@ -50,6 +50,9 @@ class MonitorChrome(Chrome):
         super().__init__(widget.board)
         self.widget = widget
 
+    def on_screen_changed(self) -> None:
+        self.widget._dirty = True
+
     def on_sync_output(self, enabled: bool) -> None:
         self.widget.set_sync_output(enabled)
 
@@ -90,15 +93,18 @@ class Monitor(Widget):
         self._chrome = self.CHROME(self)
         self._chrome.attach()
         self._dirty = False
-        self._seen_page = None  # video page rendered last frame
-        self._seen_gen = -1  # its generation when we rendered it
         self._last_cursor: tuple[int, int] | None = None  # cursor cell drawn last frame
         self._style_cache: dict = {}  # bittty Style -> Rich Style, valid for one palette generation
         self._palette_gen = -1
         self._sync = False  # mode 2026: hold repaints until the feed releases the frame
         self._cursor_phase = True  # blink: False hides the cursor for half a period
-        self._board_size = (self.board.width, self.board.height)  # re-layout when the board resizes
+        self._board_size = (self.port.width, self.port.height)  # re-layout when the board resizes
         self._base_pointer = "default"  # the OSC 22 shape; link hover overrides it transiently
+
+    @property
+    def port(self):
+        """The board's display port: the screen is read from it, and input goes up it."""
+        return self.board.display
 
     # --- lifecycle --- #
 
@@ -125,7 +131,7 @@ class Monitor(Widget):
 
     def _check_palette(self) -> None:
         """A palette op ran: drop cached conversions and re-tint the widget defaults."""
-        palette = self.board.palette
+        palette = self.port.palette
         if palette.generation == self._palette_gen:
             return
         self._palette_gen = palette.generation
@@ -137,7 +143,7 @@ class Monitor(Widget):
     def _to_rich(self, style) -> RichStyle:
         cached = self._style_cache.get(style)
         if cached is None:
-            cached = self._style_cache[style] = to_rich_style(style, self.board.palette)
+            cached = self._style_cache[style] = to_rich_style(style, self.port.palette)
         return cached
 
     def _board_size_changed(self, size: tuple[int, int]) -> None:
@@ -146,7 +152,7 @@ class Monitor(Widget):
 
     def _tick(self) -> None:
         self._check_palette()
-        board_size = (self.board.width, self.board.height)
+        board_size = (self.port.width, self.port.height)
         if board_size != self._board_size:
             self._board_size = board_size
             self._board_size_changed(board_size)
@@ -154,13 +160,10 @@ class Monitor(Widget):
             return
         self._dirty = False
 
-        page = self.board.blitter.current_buffer
-        rows = set(page.dirty_rows(self._seen_gen)) if page is self._seen_page else set(range(page.height))
-        self._seen_page = page
-        self._seen_gen = page.observe()
+        rows = set(self._chrome.damaged_rows())
 
         # Cursor motion doesn't touch video memory, so track its row ourselves.
-        cursor = (self.board.cursor.x, self.board.cursor.y) if self.board.modes.cursor_visible else None
+        cursor = self.port.cursor
         if cursor != self._last_cursor:
             for old in (self._last_cursor, cursor):
                 if old is not None:
@@ -176,30 +179,30 @@ class Monitor(Widget):
     # --- sizing: board -> widget --- #
 
     def get_content_width(self, container, viewport) -> int:
-        return self.board.width
+        return self.port.width
 
     def get_content_height(self, container, viewport, width: int) -> int:
-        return self.board.height
+        return self.port.height
 
     # --- cursor --- #
 
     def _cursor_shown(self) -> bool:
         """Whether the cursor is composited at all (blink phase aside)."""
-        return self.board.modes.cursor_visible
+        return self.port.cursor is not None
 
     def _cursor_style(self, base: RichStyle) -> RichStyle:
         """The cursor cell's style: shape-aware (DECSCUSR), coloured by OSC 12.
 
         A cell grid can't draw a bar, so bar falls back to the block look.
         """
-        if self.board.cursor.shape == "underline":
+        if self.port.cursor_shape == "underline":
             return base + RichStyle(underline=True)
-        palette = self.board.palette
+        palette = self.port.palette
         return base + RichStyle(color=rich_color(palette.background), bgcolor=rich_color(palette.cursor))
 
     def _blink(self) -> None:
         """Toggle the blink phase while a blinking cursor is shown."""
-        if self._cursor_shown() and self.board.modes.cursor_blinking:
+        if self._cursor_shown() and self.port.cursor_blinking:
             self._cursor_phase = not self._cursor_phase
             self._refresh_cursor_row()
         elif not self._cursor_phase:
@@ -207,19 +210,21 @@ class Monitor(Widget):
             self._refresh_cursor_row()
 
     def _refresh_cursor_row(self) -> None:
-        self.refresh(Region(0, self.board.cursor.y, self.size.width, 1))
+        if self.port.cursor is not None:
+            self.refresh(Region(0, self.port.cursor[1], self.size.width, 1))
 
     # --- rendering --- #
 
     def render_line(self, y: int) -> Strip:
-        page = self.board.blitter.current_buffer
+        page = self.port.page
         width = self.size.width
         if y >= page.height:
             return Strip.blank(width)
 
+        cursor = self.port.cursor
         cursor_x = -1
-        if self._cursor_shown() and self._cursor_phase and y == self.board.cursor.y:
-            cursor_x = self.board.cursor.x
+        if cursor is not None and self._cursor_shown() and self._cursor_phase and y == cursor[1]:
+            cursor_x = cursor[0]
 
         segments = []
         run: list[str] = []
@@ -258,7 +263,7 @@ class Monitor(Widget):
     # --- selection: Textual's built-in machinery over video memory --- #
 
     def get_selection(self, selection) -> tuple[str, str] | None:
-        page = self.board.blitter.current_buffer
+        page = self.port.page
         text = "\n".join(page.get_line_text(y).rstrip() for y in range(page.height))
         return selection.extract(text), "\n"
 

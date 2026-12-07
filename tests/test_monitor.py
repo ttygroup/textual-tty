@@ -18,7 +18,7 @@ async def test_monitor_spawns_no_process():
         await pilot.pause()
         monitor = app.query_one(Monitor)
         assert monitor.board.process is None
-        assert monitor.board.pty is None
+        assert monitor.board.host.connection is None
 
 
 async def test_feed_renders_without_manual_refresh():
@@ -59,13 +59,13 @@ async def test_sync_output_holds_frames():
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         monitor = app.query_one(Monitor)
-        seen = monitor._seen_gen
+        seen = monitor._chrome._seen_gen
         monitor.feed("\x1b[?2026hheld")
         await pilot.pause(0.1)
-        assert monitor._seen_gen == seen
+        assert monitor._chrome._seen_gen == seen
         monitor.feed("\x1b[?2026l")
         await pilot.pause(0.1)
-        assert monitor._seen_gen > seen
+        assert monitor._chrome._seen_gen > seen
 
 
 async def test_selection_extracts_board_text():

@@ -11,38 +11,27 @@ from __future__ import annotations
 
 from urllib.parse import unquote, urlparse
 
-from bittty import Board, TerminalCaps, constants
+from bittty import Board, KeyEvent, KeyModifiers, MouseButton, MouseEvent, TerminalCaps
+from bittty.present import Notification
 from textual import events
 from textual.message import Message
 
 from .monitor import Monitor, MonitorChrome
 
-# Textual modifier sets -> bittty's xterm-style modifier parameter.
+# Textual's modifier names -> bittty's. Textual's meta is the Alt key.
 _MODIFIERS = {
-    frozenset(): constants.KEY_MOD_NONE,
-    frozenset({"shift"}): constants.KEY_MOD_SHIFT,
-    frozenset({"alt"}): constants.KEY_MOD_ALT,
-    frozenset({"shift", "alt"}): constants.KEY_MOD_SHIFT_ALT,
-    frozenset({"ctrl"}): constants.KEY_MOD_CTRL,
-    frozenset({"shift", "ctrl"}): constants.KEY_MOD_SHIFT_CTRL,
-    frozenset({"alt", "ctrl"}): constants.KEY_MOD_ALT_CTRL,
-    frozenset({"shift", "alt", "ctrl"}): constants.KEY_MOD_SHIFT_ALT_CTRL,
+    "shift": KeyModifiers.SHIFT,
+    "alt": KeyModifiers.ALT,
+    "meta": KeyModifiers.ALT,
+    "ctrl": KeyModifiers.CTRL,
+    "super": KeyModifiers.SUPER,
+    "hyper": KeyModifiers.HYPER,
 }
 
-# Textual key names for keys the board's keymap doesn't name itself.
-_NAMED_KEYS = {
-    "enter": "\r",
-    "tab": "\t",
-    "escape": "\x1b",
-    "backspace": constants.BS,  # the board applies DECBKM to choose BS or DEL
-    "space": " ",
-}
+# Textual key names that differ from bittty's.
+_NAMED_KEYS = {"space": " "}
 
-_MOUSE_BUTTONS = {
-    1: constants.MOUSE_BUTTON_LEFT,
-    2: constants.MOUSE_BUTTON_MIDDLE,
-    3: constants.MOUSE_BUTTON_RIGHT,
-}
+_MOUSE_BUTTONS = {1: MouseButton.LEFT, 2: MouseButton.MIDDLE, 3: MouseButton.RIGHT}
 
 
 def _cwd_path(cwd: str) -> str:
@@ -62,11 +51,17 @@ class TerminalChrome(MonitorChrome):
         self.widget.icon_title = icon_title
         self.widget.post_message(Terminal.TitleChanged(title, icon_title))
 
-    def on_mouse_mode(self, mode: str, sgr: bool) -> None:
+    def on_child_exited(self, returncode: int | None) -> None:
+        self.widget.child_exited(returncode)
+
+    def on_mouse_capture(self, mode: str) -> None:
         self.widget.mouse_mode = mode
 
-    def on_notify(self, text: str) -> None:
-        self.widget.app.notify(text)
+    def on_notify(self, notification: Notification) -> None:
+        if notification.body:
+            self.widget.app.notify(notification.body, title=notification.title)
+        else:
+            self.widget.app.notify(notification.title)
 
     def on_clipboard(self, selection: str, text: str) -> None:
         if selection == "c":  # the clipboard proper; primary/cut-buffers stay board-side
@@ -78,9 +73,6 @@ class TerminalChrome(MonitorChrome):
 
     def on_pointer(self, shape: str) -> None:
         self.widget.set_pointer(shape)
-
-    def on_prompt_mark(self, mark: str, row: int) -> None:
-        """OSC 133 marks become useful with scrollback (logloglog); nothing to do yet."""
 
     def on_window_request(self, kind: str) -> None:
         self.widget.post_message(Terminal.WindowRequest(kind))
@@ -118,9 +110,9 @@ class Terminal(Monitor):
             super().__init__()
 
     class ProcessExited(Message):
-        """The child process exited."""
+        """The child process exited, with its exit code; None when the line dropped instead."""
 
-        def __init__(self, exit_code: int) -> None:
+        def __init__(self, exit_code: int | None) -> None:
             self.exit_code = exit_code
             super().__init__()
 
@@ -167,9 +159,7 @@ class Terminal(Monitor):
         classes: str | None = None,
     ) -> None:
         super().__init__(board=Board(command=command, width=80, height=24), name=name, id=id, classes=classes)
-        self._process = None  # our own handle: the board nulls its reference when it reaps
-        self._exited = False
-        self.mouse_mode = "off"  # the child's mouse-tracking mode, pushed by the chrome
+        self.mouse_mode = "off"  # the mouse events the board wants: off, basic, button or any
         self.cwd = ""  # the child's OSC 7 working directory, as a plain path
         self.icon_title = ""  # OSC 1; stored but not rendered anywhere yet
 
@@ -177,22 +167,21 @@ class Terminal(Monitor):
 
     async def on_mount(self) -> None:
         # Textual composites truecolor and downconverts for the real terminal itself;
-        # the widget's own background is the closest physical fact to an OSC 11 answer.
-        self._chrome.set_caps(TerminalCaps(color_depth="truecolor", background=self.background_colors[1].rgb))
-        self.board.set_pty_data_callback(self.feed)
+        # the widget's own colours are the closest physical fact to an OSC 10/11 answer.
+        background, foreground = self.background_colors[1], self.styles.color
+        colours = (("background", background.rgb), ("foreground", foreground.rgb))
+        self._chrome.set_caps(TerminalCaps(color_depth="truecolor", colours=colours))
         await self.board.start_process()
-        self._process = self.board.process
         super().on_mount()
 
     def on_unmount(self) -> None:
         self.board.stop_process()
 
-    def _tick(self) -> None:
-        if self._process is not None and not self._exited and self._process.poll() is not None:
-            self._exited = True
-            self._sync = False  # a dead child can't hold the frame hostage
-            self.post_message(self.ProcessExited(self._process.poll()))
-        super()._tick()
+    def child_exited(self, returncode: int | None) -> None:
+        """The board hung up on the child: say so, and paint what it left."""
+        self._sync = False  # a dead child can't hold the frame hostage
+        self._dirty = True
+        self.post_message(self.ProcessExited(returncode))
 
     def _board_size_changed(self, size: tuple[int, int]) -> None:
         # A change we didn't cause (our on_resize keeps them equal) is the child's
@@ -207,7 +196,7 @@ class Terminal(Monitor):
 
     def on_resize(self, event: events.Resize) -> None:
         if event.size.width and event.size.height:
-            self.board.resize(event.size.width, event.size.height)
+            self.port.resize(event.size.width, event.size.height)
 
     # --- selection arbitration --- #
 
@@ -219,63 +208,66 @@ class Terminal(Monitor):
     # --- input: Textual events -> the board's display port --- #
 
     def on_key(self, event: events.Key) -> None:
-        *mods, base = event.key.split("+")
-        modifier = _MODIFIERS[frozenset("alt" if mod == "meta" else mod for mod in mods)]
-        if len(base) > 1 and base[0] == "f" and base[1:].isdigit():
-            self.board.display.input_fkey(int(base[1:]), modifier)
-        elif event.is_printable and event.character:
-            self.board.display.input_key(event.character, modifier)
-        else:
-            # Named keys the board's keymap knows (up/home/pageup/...) pass through
-            # by name; ones it doesn't are translated here. Unknown names are ignored.
-            self.board.display.input_key(_NAMED_KEYS.get(base, base), modifier)
+        self.port.input_key(_key_event(event))
         event.stop()
         event.prevent_default()
 
     def on_paste(self, event: events.Paste) -> None:
-        self.board.display.input_paste(event.text)
+        self.port.input_paste(event.text)
         event.stop()
 
-    def _input_mouse(self, event: events.MouseEvent, button: int, event_type: str) -> None:
-        modifiers = set()
+    def _input_mouse(self, event: events.MouseEvent, event_type: str, button: MouseButton | None = None) -> None:
+        modifiers = KeyModifiers.NONE
         if event.shift:
-            modifiers.add("shift")
+            modifiers |= KeyModifiers.SHIFT
         if event.meta:
-            modifiers.add("meta")
+            modifiers |= KeyModifiers.ALT
         if event.ctrl:
-            modifiers.add("ctrl")
-        self.board.display.input_mouse(event.offset.x + 1, event.offset.y + 1, button, event_type, modifiers)
+            modifiers |= KeyModifiers.CTRL
+        self.port.input_mouse(MouseEvent(event.offset.x + 1, event.offset.y + 1, event_type, button, modifiers))
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
-        self._input_mouse(event, _MOUSE_BUTTONS.get(event.button, constants.MOUSE_BUTTON_LEFT), "press")
+        self._input_mouse(event, "press", _MOUSE_BUTTONS.get(event.button, MouseButton.LEFT))
 
     def on_mouse_up(self, event: events.MouseUp) -> None:
-        self._input_mouse(event, _MOUSE_BUTTONS.get(event.button, constants.MOUSE_BUTTON_LEFT), "release")
+        self._input_mouse(event, "release", _MOUSE_BUTTONS.get(event.button, MouseButton.LEFT))
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        self._input_mouse(event, constants.MOUSE_BUTTON_MOVEMENT, "move")
+        self._input_mouse(event, "move")
         super().on_mouse_move(event)  # link hover pointer
 
     def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
-        self._wheel(event, constants.MOUSE_BUTTON_WHEEL_DOWN, "down")
+        self._wheel(event, MouseButton.WHEEL_DOWN)
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
-        self._wheel(event, constants.MOUSE_BUTTON_WHEEL_UP, "up")
+        self._wheel(event, MouseButton.WHEEL_UP)
 
-    def _wheel(self, event: events.MouseEvent, button: int, arrow: str) -> None:
-        """Wheel arbitration: tracking child, then alternate-scroll arrows, then Textual."""
+    def _wheel(self, event: events.MouseEvent, button: MouseButton) -> None:
+        """The board takes the wheel while it wants the mouse (tracking, or alternate scroll); else Textual does."""
         if self.mouse_mode != "off":
-            self._input_mouse(event, button, "press")
-            event.stop()
-        elif self.board.blitter.in_alt_screen and self.board.modes.alternate_scroll_mode:
-            for _ in range(3):
-                self.board.display.input_key(arrow)
+            self._input_mouse(event, "press", button)
             event.stop()
 
     def on_focus(self) -> None:
-        self.board.display.focus_in()
+        self.port.set_focus(True)
         self._refresh_cursor_row()
 
     def on_blur(self) -> None:
-        self.board.display.focus_out()
+        self.port.set_focus(False)
         self._refresh_cursor_row()
+
+
+def _key_event(event: events.Key) -> KeyEvent:
+    """A Textual key as bittty's KeyEvent: the key, the modifiers held, and the text it made."""
+    *names, base = event.key.split("+")
+    modifiers = KeyModifiers.NONE
+    for name in names:
+        modifiers |= _MODIFIERS.get(name, KeyModifiers.NONE)
+    text = event.character if event.is_printable else None
+    if text is not None and len(text) == 1:
+        key = text.lower()  # the unshifted key, for the letters at least: Textual gives no layout
+        shifted = text if text != key else None
+        if shifted is not None:
+            modifiers |= KeyModifiers.SHIFT
+        return KeyEvent(key, modifiers, text=text, shifted_key=shifted)
+    return KeyEvent(_NAMED_KEYS.get(base, base), modifiers, text=text)
