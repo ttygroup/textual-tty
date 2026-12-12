@@ -19,7 +19,7 @@ classifiers = [
 
 dependencies = [
     "textual>=8.2",
-    "bittty>=0.5.0,<0.6",
+    "bittty>=0.5.1,<0.6",
     "pywinpty ; sys_platform == 'win32'",
 ]
 
