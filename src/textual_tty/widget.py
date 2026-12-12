@@ -254,8 +254,7 @@ class Terminal(Monitor):
         self._input_mouse(event, "release", _MOUSE_BUTTONS.get(event.button, MouseButton.LEFT))
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        self._input_mouse(event, "move")
-        super().on_mouse_move(event)  # link hover pointer
+        self._input_mouse(event, "move")  # Monitor's own handler then shows the hand over a link
 
     def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
         self._child_wheel(event, MouseButton.WHEEL_DOWN)

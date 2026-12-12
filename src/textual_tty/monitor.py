@@ -12,6 +12,11 @@ Given a scrollback store, it keeps what scrolls off the board and shows it above
 the screen: the history is the widget's virtual height, so Textual's scrollbar
 shows where the view is, and dragging it moves the view. The wheel scrolls it too.
 
+Selection is bittty's, over history and the screen alike: a drag through Textual's
+own machinery (so copying and dragging past an edge work as anywhere in Textual), a
+double click for a word, a triple click for a line, Alt+drag for a block. The text
+comes out as xterm copies it, wrapped lines joined.
+
 Sizing runs board -> widget here: the widget's content size is the board's
 grid, so `width: auto` fits the view to the cast. (Terminal reverses this and
 drives the board from the widget's layout size.)
@@ -26,14 +31,16 @@ from bittty import Board, TerminalCaps
 from bittty.terminals import Compositor
 from bittty.terminals import Terminal as Chrome
 from bittty.terminals.scrollback import Scrollback
+from bittty.terminals.selection import CELL, LINE, WORD
 from rich.segment import Segment
 from rich.style import Style as RichStyle
 from textual import events
 from textual.color import Color as TextualColor
 from textual.css.constants import VALID_POINTER
-from textual.geometry import Region, Size
+from textual.geometry import Offset, Region, Size
 from textual.message import Message
 from textual.scroll_view import ScrollView
+from textual.selection import Selection as TextualSelection
 from textual.strip import Strip
 
 from .styles import rich_color, to_rich_style
@@ -135,6 +142,7 @@ class Monitor(ScrollView, inherit_bindings=False):
         self._cursor_phase = True  # blink: False hides the cursor for half a period
         self._board_size = (self.port.width, self.port.height)  # re-layout when the board resizes
         self._base_pointer = "default"  # the OSC 22 shape; link hover overrides it transiently
+        self._block = False  # the drag under way selects a block (Alt held as it began)
 
     @property
     def port(self):
@@ -357,30 +365,40 @@ class Monitor(ScrollView, inherit_bindings=False):
         row = y + round(self.scroll_y)  # its row in the virtual height: history, then the screen
         strip = Strip(segments).adjust_cell_length(width).apply_offsets(0, row)  # where selections find it
 
-        selection = self.text_selection
-        if selection is not None:
-            span = selection.get_span(row)
-            if span is not None:
-                start, end = span
-                if end == -1:
-                    end = width
-                style = self.screen.get_component_rich_style("screen--selection")
-                before, selected, after = strip.divide([start, end, width])
-                strip = Strip.join([before, selected.apply_style(style), after])
+        selection = self._chrome.selection
+        span = selection.span(row) if selection is not None else None
+        if span is not None:
+            start, end = span
+            style = self.screen.get_component_rich_style("screen--selection")
+            before, selected, after = strip.divide([start, end, width])
+            strip = Strip.join([before, selected.apply_style(style), after])
         return strip
 
-    # --- selection: Textual's built-in machinery, over history then the screen --- #
+    # --- selection: bittty's, its rows numbered as the virtual height is: history, then the screen --- #
 
-    def get_selection(self, selection) -> tuple[str, str] | None:
-        """The text selected, its rows numbered as the virtual height is: history, then the live screen."""
-        history = self.scrollback.width(self.port.width) if self.scrollback is not None else ()
-        page = self.port.page
-        rows = [history[row] for row in range(len(history))] + [page.line(y).cells for y in range(page.height)]
-        text = "\n".join("".join(char for _, char in row).rstrip() for row in rows)
-        return selection.extract(text), "\n"
+    def get_selection(self, selection: TextualSelection) -> tuple[str, str] | None:
+        """The text selected, as xterm copies it."""
+        if self._chrome.selection is None:
+            return None
+        return self._chrome.selected_text(), ""
 
-    def selection_updated(self, selection) -> None:
+    def selection_updated(self, selection: TextualSelection | None) -> None:
+        """Textual's drag (or select-all) made or cleared a selection: make bittty's match."""
+        if selection is None:
+            self._chrome.clear_selection()
+        else:
+            start = (selection.start.y, selection.start.x) if selection.start is not None else (0, 0)
+            end = (selection.end.y, selection.end.x) if selection.end is not None else (len(self._chrome.document()), 0)
+            self._chrome.select(start, end, CELL, self._block)
         self.refresh()
+
+    def _select_clicked(self, event: events.Click) -> None:
+        """A double click selects a word, a triple click a line, and Textual is told so it copies them."""
+        self._chrome.select(
+            (event.offset.y + round(self.scroll_y), event.offset.x), unit=WORD if event.chain == 2 else LINE
+        )
+        (top, left), (bottom, right) = self._chrome.selection.start, self._chrome.selection.end
+        self.screen.selections = {self: TextualSelection(Offset(left, top), Offset(right, bottom))}
 
     # --- hyperlinks + pointer --- #
 
@@ -404,7 +422,15 @@ class Monitor(ScrollView, inherit_bindings=False):
         if self.styles.pointer != pointer:
             self.styles.pointer = pointer
 
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        self._block = event.meta
+
     def on_click(self, event: events.Click) -> None:
+        event.prevent_default()  # Textual's own would select the whole history on a double click
+        if event.chain > 1:
+            if self.allow_select:
+                self._select_clicked(event)
+            return
         link = self.link_at(event.offset.x, event.offset.y)
         if link is None:
             return

@@ -37,6 +37,61 @@ async def test_selection_is_disabled_while_child_tracks_mouse():
         assert term.allow_select is False
 
 
+async def _shown(app, pilot, text: str) -> Terminal:
+    term = app.query_one(Terminal)
+    await pilot.pause()
+    term.feed(text)
+    await pilot.pause(0.1)
+    return term
+
+
+async def _drag(pilot, start, end, meta=False) -> None:
+    await pilot.mouse_down(Terminal, offset=start, meta=meta)
+    await pilot.hover(Terminal, offset=end)
+    await pilot.mouse_up(Terminal, offset=end)
+    await pilot.pause()
+
+
+async def test_a_line_wrapped_across_rows_is_copied_whole():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        await _shown(app, pilot, "w" * 45)
+        await _drag(pilot, (0, 0), (6, 1))
+        assert app.screen.get_selected_text() == "w" * 45
+
+
+async def test_a_double_click_selects_a_word_a_path_whole():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        await _shown(app, pilot, "ls /usr/bin/env now")
+        await pilot.click(Terminal, offset=(6, 0), times=2)
+        assert app.screen.get_selected_text() == "/usr/bin/env"
+
+
+async def test_a_triple_click_selects_a_line():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        await _shown(app, pilot, "first line\r\nsecond")
+        await pilot.click(Terminal, offset=(2, 0), times=3)
+        assert app.screen.get_selected_text() == "first line"
+
+
+async def test_alt_drag_selects_a_block():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        await _shown(app, pilot, "abcd\r\nefgh\r\nijkl")
+        await _drag(pilot, (1, 0), (3, 2), meta=True)
+        assert app.screen.get_selected_text() == "bc\nfg\njk"
+
+
+async def test_a_double_click_selects_nothing_while_the_child_tracks_the_mouse():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        await _shown(app, pilot, "\x1b[?1000hhello world")
+        await pilot.click(Terminal, offset=(2, 0), times=2)
+        assert app.screen.get_selected_text() is None
+
+
 class LinkApp(TerminalApp):
     def __init__(self, command) -> None:
         super().__init__(command)
