@@ -367,8 +367,8 @@ class Monitor(ScrollView, inherit_bindings=False):
 
         selection = self._chrome.selection
         span = selection.span(row) if selection is not None else None
-        if span is not None:
-            start, end = span
+        if span is not None and span[0] < width:
+            start, end = span[0], min(span[1], width)  # mid-resize, the board can be wider than the grid
             style = self.screen.get_component_rich_style("screen--selection")
             before, selected, after = strip.divide([start, end, width])
             strip = Strip.join([before, selected.apply_style(style), after])

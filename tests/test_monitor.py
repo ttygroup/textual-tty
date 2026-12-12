@@ -131,3 +131,21 @@ async def test_tek_tube_covers_the_text():
         monitor.feed("\x1b\x03")  # ESC ETX: back to the text screen
         await pilot.pause(0.1)
         assert "hello" in monitor.render_line(0).text
+
+
+class NarrowApp(App):
+    CSS = "Monitor { width: 10; }"
+
+    def compose(self) -> ComposeResult:
+        yield Monitor(size=(20, 6))
+
+
+async def test_a_selection_wider_than_the_drawn_grid_is_cut_at_its_edge():
+    # Mid-resize the widget is narrower than the board the selection was made on.
+    app = NarrowApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        monitor = app.query_one(Monitor)
+        monitor.feed("hello")
+        await pilot.pause(0.1)
+        monitor._chrome.select((0, 2), (0, 20))
+        assert monitor.render_line(0).cell_length == 10

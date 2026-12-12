@@ -125,3 +125,15 @@ async def test_child_raises_and_lowers_its_window():
         one.terminal.board.parser.feed("\x1b[6t")  # lower
         await pilot.pause()
         assert app.screen.children[0].id == "one"
+
+
+async def test_dragging_the_grip_over_the_terminal_selects_nothing():
+    app = DesktopApp(["sleep", "60"])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        window = app.query_one(TerminalWindow)
+        window.terminal.feed("\r\n".join("text " * 20 for _ in range(30)))
+        await pilot.pause(0.1)
+        await drag(pilot, ResizeGrip, (-20, -6))  # the pointer runs ahead of the grip, over the text
+        await pilot.pause()
+        assert app.screen.selections == {}

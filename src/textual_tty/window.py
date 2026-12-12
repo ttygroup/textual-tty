@@ -43,6 +43,8 @@ class Dragged(Message):
 class _Draggable(Static):
     """A static that captures the mouse and reports drags as messages."""
 
+    ALLOW_SELECT = False  # a press starts a drag, not a text selection across whatever the pointer passes
+
     # Subclasses narrow these so each gets its own handler name on Window.
     Grabbed = Grabbed
     Dragged = Dragged
