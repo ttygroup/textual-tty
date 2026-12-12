@@ -137,3 +137,20 @@ async def test_dragging_the_grip_over_the_terminal_selects_nothing():
         await drag(pilot, ResizeGrip, (-20, -6))  # the pointer runs ahead of the grip, over the text
         await pilot.pause()
         assert app.screen.selections == {}
+
+
+async def test_a_drag_resizes_the_board_once_it_settles():
+    # Each size the board takes is a SIGWINCH, and a shell redrawing for a size already gone garbles its prompt.
+    app = DesktopApp(["sleep", "60"])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        window = app.query_one(TerminalWindow)
+        terminal, width = window.terminal, window.region.width
+        widths = []
+        for step in range(1, 6):  # as fast as a drag: pilot's own mouse steps take longer than the settling time
+            window.styles.width = width + step
+            await pilot.pause(0.02)
+            widths.append(terminal.board.width)
+        await pilot.pause(0.3)
+        assert len(set(widths)) <= 2  # the first step at once, then nothing while the drag moves
+        assert (terminal.board.width, terminal.board.height) == tuple(terminal.grid_size)

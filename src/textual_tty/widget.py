@@ -16,6 +16,7 @@ from bittty.present import Notification
 from bittty.terminals.scrollback import MemoryScrollback, Scrollback
 from textual import events
 from textual.message import Message
+from textual.timer import Timer
 
 from .monitor import Monitor, MonitorChrome
 
@@ -36,6 +37,7 @@ _MOUSE_BUTTONS = {1: MouseButton.LEFT, 2: MouseButton.MIDDLE, 3: MouseButton.RIG
 
 # The keys that page the view through history, and which way.
 _PAGE_VIEW = {"shift+pageup": -1, "shift+pagedown": 1}
+RESIZE_SETTLE = 0.1  # seconds the pane's size must hold still, after the first change, before the board follows
 
 
 def _cwd_path(cwd: str) -> str:
@@ -175,6 +177,8 @@ class Terminal(Monitor):
             classes=classes,
         )
         self.mouse_mode = "off"  # the mouse events the board wants: off, basic, button or any
+        self._asked = (self.port.width, self.port.height)  # the board size last asked for: any other is the child's
+        self._settling: Timer | None = None  # running while a resize waits to hold still
         self.cwd = ""  # the child's OSC 7 working directory, as a plain path
         self.icon_title = ""  # OSC 1; stored but not rendered anywhere yet
 
@@ -199,9 +203,8 @@ class Terminal(Monitor):
         self.post_message(self.ProcessExited(returncode))
 
     def _board_size_changed(self, size: tuple[int, int]) -> None:
-        # A change we didn't cause (our on_resize keeps them equal) is the child's
-        # CSI 8 t — tell the chrome so the window can follow the board.
-        if size != tuple(self.grid_size):
+        # A size we didn't ask for is the child's CSI 8 t: tell the chrome so the window can follow the board.
+        if size != self._asked:
             self.post_message(self.BoardResized(*size))
 
     def _cursor_shown(self) -> bool:
@@ -210,8 +213,25 @@ class Terminal(Monitor):
     # --- sizing: widget -> board --- #
 
     def on_resize(self, event: events.Resize) -> None:
+        """Fit the board to the grid: at once, then not again until resizing has held still for RESIZE_SETTLE.
+
+        Each size the board takes is a SIGWINCH, and a shell redraws its prompt for a size that a drag
+        may already have left; dozens of them garble it. Meanwhile the old board is drawn cut or padded.
+        """
+        if self._settling is not None:
+            self._settling.reset()
+            return
+        self._fit_board()
+        self._settling = self.set_timer(RESIZE_SETTLE, self._settled)
+
+    def _settled(self) -> None:
+        self._settling = None
+        self._fit_board()
+
+    def _fit_board(self) -> None:
         width, height = self.grid_size
-        if width and height:
+        if width and height and (width, height) != self._asked:
+            self._asked = (width, height)
             self.port.resize(width, height)
 
     # --- selection arbitration --- #
