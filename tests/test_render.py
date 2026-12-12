@@ -14,12 +14,12 @@ async def test_child_output_renders():
         await wait_for(pilot, lambda: "hello world" in term.render_line(0).text)
 
 
-async def test_board_follows_widget_size():
+async def test_board_follows_the_grid_size():
     app = TerminalApp(["sleep", "60"])
     async with app.run_test(size=(60, 20)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        assert (term.board.width, term.board.height) == (term.size.width, term.size.height)
+        assert (term.board.width, term.board.height) == tuple(term.grid_size)
 
 
 async def test_sgr_colors_reach_the_strip():
@@ -39,13 +39,13 @@ async def test_sgr_colors_reach_the_strip():
         assert segment.style.bold is True
 
 
-async def test_strip_is_padded_to_widget_width():
+async def test_strip_is_padded_to_the_grid_width():
     app = TerminalApp(["sleep", "60"])
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
         term.feed("hi")
-        assert term.render_line(0).cell_length == term.size.width
+        assert term.render_line(0).cell_length == term.grid_size.width
 
 
 async def test_cursor_renders_in_cursor_colour_when_focused():

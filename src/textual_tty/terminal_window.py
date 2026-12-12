@@ -18,10 +18,6 @@ from textual.geometry import Offset
 from .widget import Terminal
 from .window import TitleBar, Window
 
-# The window chrome around the terminal grid: side bands, header row, footer row.
-_CHROME_WIDTH = 2
-_CHROME_HEIGHT = 2
-
 
 class TerminalWindow(Window):
     """A draggable, resizable window running a terminal."""
@@ -112,5 +108,7 @@ class TerminalWindow(Window):
 
     def on_terminal_board_resized(self, message: Terminal.BoardResized) -> None:
         message.stop()
-        self.styles.width = message.width + _CHROME_WIDTH
-        self.styles.height = message.height + _CHROME_HEIGHT
+        # Around the grid: the window's bands, header and footer, and the terminal's scrollbar.
+        grid = self.terminal.grid_size
+        self.styles.width = message.width + self.region.width - grid.width
+        self.styles.height = message.height + self.region.height - grid.height

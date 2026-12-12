@@ -8,6 +8,10 @@ cursor in its partners, where it has them), reverse screen and the Tek tube.
 `Terminal` subclasses it and adds the terminal-ness: process lifecycle, input
 forwarding, caps, window messages.
 
+Given a scrollback store, it keeps what scrolls off the board and shows it above
+the screen: the history is the widget's virtual height, so Textual's scrollbar
+shows where the view is, and dragging it moves the view. The wheel scrolls it too.
+
 Sizing runs board -> widget here: the widget's content size is the board's
 grid, so `width: auto` fits the view to the cast. (Terminal reverses this and
 drives the board from the widget's layout size.)
@@ -21,20 +25,24 @@ import webbrowser
 from bittty import Board, TerminalCaps
 from bittty.terminals import Compositor
 from bittty.terminals import Terminal as Chrome
+from bittty.terminals.scrollback import Scrollback
 from rich.segment import Segment
 from rich.style import Style as RichStyle
 from textual import events
 from textual.color import Color as TextualColor
 from textual.css.constants import VALID_POINTER
-from textual.geometry import Region
+from textual.geometry import Region, Size
 from textual.message import Message
+from textual.scroll_view import ScrollView
 from textual.strip import Strip
-from textual.widget import Widget
 
 from .styles import rich_color, to_rich_style
 
 # X11 cursor-font names (what OSC 22 usually carries) -> Textual pointer shapes.
 # Names already valid for Textual pass straight through.
+# The rows a wheel notch moves the view through history.
+WHEEL_ROWS = 3
+
 _POINTER_SHAPES = {
     "xterm": "text",
     "ibeam": "text",
@@ -51,7 +59,7 @@ class MonitorChrome(Chrome):
     """The board-facing jack for a display-only view: render hooks only."""
 
     def __init__(self, widget: Monitor) -> None:
-        super().__init__(widget.board)
+        super().__init__(widget.board, widget.scrollback)
         self.widget = widget
 
     def on_screen_changed(self) -> None:
@@ -68,8 +76,15 @@ class MonitorChrome(Chrome):
         self.widget.compositor.set_reverse_screen(enabled)
         self.widget._dirty = True
 
+    def on_view_scroll(self, rows: int) -> None:
+        self.widget.scroll_view(rows)
 
-class Monitor(Widget):
+    def on_scrollback_cleared(self) -> None:
+        super().on_scrollback_cleared()
+        self.widget._dirty = True
+
+
+class Monitor(ScrollView, inherit_bindings=False):
     """A read-only view of a bittty Board: the compositor's drawing of it, rendered as strips."""
 
     can_focus = False
@@ -81,6 +96,7 @@ class Monitor(Widget):
         color: #e8e8e8;
         width: auto;
         height: auto;
+        overflow: hidden hidden;
     }
     """
 
@@ -96,12 +112,14 @@ class Monitor(Widget):
         self,
         board: Board | None = None,
         size: tuple[int, int] = (80, 24),
+        scrollback: Scrollback | None = None,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
         self.board = board if board is not None else Board(width=size[0], height=size[1])
+        self.scrollback = scrollback  # where rows scrolled off the board are kept; None keeps none
         self._chrome = self.CHROME(self)
         self._chrome.attach()
         # Textual composites truecolor and brings it down for the real terminal itself.
@@ -110,6 +128,7 @@ class Monitor(Widget):
         self._rows: list[list] = []  # each row's cells as the compositor last drew them
         self._cursor: tuple[int, int] | None = None  # the cursor drawn here, when the compositor leaves it to us
         self._dirty = False
+        self._following = False  # the scrollbar is being moved to the view, not the view to the scrollbar
         self._style_cache: dict = {}  # bittty Style -> Rich Style, valid for one palette generation
         self._palette_gen = -1
         self._sync = False  # mode 2026: hold repaints until the feed releases the frame
@@ -121,6 +140,11 @@ class Monitor(Widget):
     def port(self):
         """The board's display port: the screen is read from it, and input goes up it."""
         return self.board.display
+
+    @property
+    def grid_size(self) -> Size:
+        """The cells the board's grid is drawn in: the content, less any scrollbar."""
+        return self.scrollable_content_region.size
 
     # --- lifecycle --- #
 
@@ -202,6 +226,65 @@ class Monitor(Widget):
         elif changed:
             width = self.size.width
             self.refresh(*(Region(0, y, width, 1) for y in changed))
+        self._show_view()
+
+    # --- the view: history above the screen --- #
+
+    def _history_rows(self) -> int:
+        return len(self.scrollback.width(self.port.width)) if self.scrollback is not None else 0
+
+    def _show_view(self) -> None:
+        """The scrollbar follows the view: history is the virtual height above the screen."""
+        history = self._history_rows()
+        virtual = Size(self.port.width, self.port.height + history)
+        if self.virtual_size != virtual:
+            self.virtual_size = virtual
+        top = history - self._chrome.view_offset()
+        if round(self.scroll_y) != top:
+            self._following = True
+            try:
+                self.set_scroll(None, top)
+            finally:
+                self._following = False
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """The scrollbar was moved: the view follows it."""
+        super().watch_scroll_y(old_value, new_value)
+        if self._following or self.scrollback is None:
+            return
+        rows = round(new_value) - (self._history_rows() - self._chrome.view_offset())
+        if rows:
+            self._chrome.scroll_view(rows)
+            self._dirty = True
+
+    def scroll_view(self, rows: int) -> None:
+        """Move the view `rows` down through history (negative: back), no further than either end."""
+        if self.scrollback is not None:
+            self._chrome.scroll_view(rows)
+            self._dirty = True
+
+    def page_view(self, pages: int) -> None:
+        """Page the view through history (negative: back), a row of overlap kept."""
+        self.scroll_view(pages * max(1, self.port.height - 1))
+
+    def scroll_to_bottom(self) -> None:
+        """Show the live screen."""
+        if self._chrome.view_offset():
+            self._chrome.scroll_to_bottom()
+            self._dirty = True
+
+    def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
+        self._wheel(event, WHEEL_ROWS)
+
+    def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+        self._wheel(event, -WHEEL_ROWS)
+
+    def _wheel(self, event: events.MouseEvent, rows: int) -> None:
+        """The wheel scrolls history, where there is a scrollback; else it is left to whatever holds the widget."""
+        if self.scrollback is not None:
+            self.scroll_view(rows)
+            event.stop()
+            event.prevent_default()
 
     # --- sizing: board -> widget --- #
 
@@ -243,7 +326,7 @@ class Monitor(Widget):
     # --- rendering --- #
 
     def render_line(self, y: int) -> Strip:
-        width = self.size.width
+        width = self.grid_size.width
         if y >= len(self._rows):
             return Strip.blank(width)
 
@@ -271,11 +354,12 @@ class Monitor(Widget):
             run.append(char)
         if run:
             segments.append(Segment("".join(run), self._to_rich(run_style)))
-        strip = Strip(segments).adjust_cell_length(width)
+        row = y + round(self.scroll_y)  # its row in the virtual height: history, then the screen
+        strip = Strip(segments).adjust_cell_length(width).apply_offsets(0, row)  # where selections find it
 
         selection = self.text_selection
         if selection is not None:
-            span = selection.get_span(y)
+            span = selection.get_span(row)
             if span is not None:
                 start, end = span
                 if end == -1:
@@ -285,11 +369,14 @@ class Monitor(Widget):
                 strip = Strip.join([before, selected.apply_style(style), after])
         return strip
 
-    # --- selection: Textual's built-in machinery over video memory --- #
+    # --- selection: Textual's built-in machinery, over history then the screen --- #
 
     def get_selection(self, selection) -> tuple[str, str] | None:
+        """The text selected, its rows numbered as the virtual height is: history, then the live screen."""
+        history = self.scrollback.width(self.port.width) if self.scrollback is not None else ()
         page = self.port.page
-        text = "\n".join(page.get_line_text(y).rstrip() for y in range(page.height))
+        rows = [history[row] for row in range(len(history))] + [page.line(y).cells for y in range(page.height)]
+        text = "\n".join("".join(char for _, char in row).rstrip() for row in rows)
         return selection.extract(text), "\n"
 
     def selection_updated(self, selection) -> None:
@@ -303,14 +390,22 @@ class Monitor(Widget):
         self._base_pointer = mapped if mapped in VALID_POINTER else "default"
         self.styles.pointer = self._base_pointer
 
+    def link_at(self, x: int, y: int) -> tuple[str, str | None] | None:
+        """The OSC 8 hyperlink drawn in a cell, history's included: (uri, link_id), or None."""
+        row = self._rows[y] if 0 <= y < len(self._rows) else ()
+        if not 0 <= x < len(row):
+            return None
+        style = row[x][0]
+        return None if style.hyperlink is None else (style.hyperlink, style.hyperlink_id)
+
     def on_mouse_move(self, event: events.MouseMove) -> None:
         # Hovering an OSC 8 link shows a hand; leaving restores the base shape.
-        pointer = "pointer" if self.board.link_at(event.offset.x, event.offset.y) else self._base_pointer
+        pointer = "pointer" if self.link_at(event.offset.x, event.offset.y) else self._base_pointer
         if self.styles.pointer != pointer:
             self.styles.pointer = pointer
 
     def on_click(self, event: events.Click) -> None:
-        link = self.board.link_at(event.offset.x, event.offset.y)
+        link = self.link_at(event.offset.x, event.offset.y)
         if link is None:
             return
         uri, link_id = link

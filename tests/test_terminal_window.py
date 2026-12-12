@@ -89,7 +89,7 @@ async def test_child_resizes_board_and_window_follows():
         window.terminal.board.parser.feed("\x1b[8;20;60t")  # rows;cols
         await pilot.pause(0.1)
         assert (window.terminal.board.width, window.terminal.board.height) == (60, 20)
-        assert window.region.size == (62, 22)  # board + side bands / header + footer
+        assert window.region.size == (63, 22)  # board + side bands and scrollbar / header + footer
 
 
 async def test_window_position_query_reports_the_dragged_position():

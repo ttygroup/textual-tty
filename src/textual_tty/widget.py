@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlparse
 
 from bittty import Board, KeyEvent, KeyModifiers, MouseButton, MouseEvent, TerminalCaps
 from bittty.present import Notification
+from bittty.terminals.scrollback import MemoryScrollback, Scrollback
 from textual import events
 from textual.message import Message
 
@@ -32,6 +33,9 @@ _MODIFIERS = {
 _NAMED_KEYS = {"space": " "}
 
 _MOUSE_BUTTONS = {1: MouseButton.LEFT, 2: MouseButton.MIDDLE, 3: MouseButton.RIGHT}
+
+# The keys that page the view through history, and which way.
+_PAGE_VIEW = {"shift+pageup": -1, "shift+pagedown": 1}
 
 
 def _cwd_path(cwd: str) -> str:
@@ -95,6 +99,10 @@ class Terminal(Monitor):
         color: #e8e8e8;
         width: 100%;
         height: 100%;
+        overflow: hidden auto;
+        /* the bar's column is kept when there's no history, so the board never changes width for it */
+        scrollbar-gutter: stable;
+        scrollbar-size-vertical: 1;
     }
     """
 
@@ -154,11 +162,18 @@ class Terminal(Monitor):
     def __init__(
         self,
         command: str | list[str] = "/bin/bash",
+        scrollback: Scrollback | None = None,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
     ) -> None:
-        super().__init__(board=Board(command=command, width=80, height=24), name=name, id=id, classes=classes)
+        super().__init__(
+            board=Board(command=command, width=80, height=24),
+            scrollback=scrollback if scrollback is not None else MemoryScrollback(),
+            name=name,
+            id=id,
+            classes=classes,
+        )
         self.mouse_mode = "off"  # the mouse events the board wants: off, basic, button or any
         self.cwd = ""  # the child's OSC 7 working directory, as a plain path
         self.icon_title = ""  # OSC 1; stored but not rendered anywhere yet
@@ -186,7 +201,7 @@ class Terminal(Monitor):
     def _board_size_changed(self, size: tuple[int, int]) -> None:
         # A change we didn't cause (our on_resize keeps them equal) is the child's
         # CSI 8 t — tell the chrome so the window can follow the board.
-        if size != (self.size.width, self.size.height):
+        if size != tuple(self.grid_size):
             self.post_message(self.BoardResized(*size))
 
     def _cursor_shown(self) -> bool:
@@ -195,8 +210,9 @@ class Terminal(Monitor):
     # --- sizing: widget -> board --- #
 
     def on_resize(self, event: events.Resize) -> None:
-        if event.size.width and event.size.height:
-            self.port.resize(event.size.width, event.size.height)
+        width, height = self.grid_size
+        if width and height:
+            self.port.resize(width, height)
 
     # --- selection arbitration --- #
 
@@ -208,11 +224,16 @@ class Terminal(Monitor):
     # --- input: Textual events -> the board's display port --- #
 
     def on_key(self, event: events.Key) -> None:
-        self.port.input_key(_key_event(event))
         event.stop()
         event.prevent_default()
+        if event.key in _PAGE_VIEW:
+            self.page_view(_PAGE_VIEW[event.key])
+            return
+        self.scroll_to_bottom()
+        self.port.input_key(_key_event(event))
 
     def on_paste(self, event: events.Paste) -> None:
+        self.scroll_to_bottom()
         self.port.input_paste(event.text)
         event.stop()
 
@@ -237,16 +258,20 @@ class Terminal(Monitor):
         super().on_mouse_move(event)  # link hover pointer
 
     def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
-        self._wheel(event, MouseButton.WHEEL_DOWN)
+        self._child_wheel(event, MouseButton.WHEEL_DOWN)
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
-        self._wheel(event, MouseButton.WHEEL_UP)
+        self._child_wheel(event, MouseButton.WHEEL_UP)
 
-    def _wheel(self, event: events.MouseEvent, button: MouseButton) -> None:
-        """The board takes the wheel while it wants the mouse (tracking, or alternate scroll); else Textual does."""
+    def _child_wheel(self, event: events.MouseEvent, button: MouseButton) -> None:
+        """The board takes the wheel while it wants the mouse (tracking, or alternate scroll).
+
+        Otherwise the event goes on to Monitor's handler, and the wheel scrolls history.
+        """
         if self.mouse_mode != "off":
             self._input_mouse(event, "press", button)
             event.stop()
+            event.prevent_default()
 
     def on_focus(self) -> None:
         self.port.set_focus(True)

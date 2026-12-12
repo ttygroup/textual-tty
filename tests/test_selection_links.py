@@ -51,7 +51,8 @@ async def test_link_click_posts_message():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed(LINK)
+        term.feed(LINK)
+        await pilot.pause(0.1)  # a tick draws it
 
         await pilot.click(Terminal, offset=(2, 0))
         await pilot.pause()
@@ -68,7 +69,8 @@ async def test_link_hover_shows_pointer():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed(LINK)
+        term.feed(LINK)
+        await pilot.pause(0.1)  # a tick draws it
         await pilot.hover(Terminal, offset=(2, 0))
         assert term.styles.pointer == "pointer"
         await pilot.hover(Terminal, offset=(30, 5))
