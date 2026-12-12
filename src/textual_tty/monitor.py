@@ -207,6 +207,7 @@ class Monitor(ScrollView, inherit_bindings=False):
             self._board_size_changed(board_size)
         if self.compositor.tick(time.monotonic()):
             self._dirty = True
+        self._show_view()  # every tick: a layout can move Textual's scroll position without any output
         if not self._dirty or self._sync:
             return
         self._dirty = False
@@ -234,7 +235,6 @@ class Monitor(ScrollView, inherit_bindings=False):
         elif changed:
             width = self.size.width
             self.refresh(*(Region(0, y, width, 1) for y in changed))
-        self._show_view()
 
     # --- the view: history above the screen --- #
 
@@ -250,15 +250,22 @@ class Monitor(ScrollView, inherit_bindings=False):
         top = history - self._chrome.view_offset()
         if round(self.scroll_y) != top:
             self._following = True
-            try:
-                self.set_scroll(None, top)
+            try:  # through the watchers (set_scroll skips them), so the scrollbar's thumb moves too
+                self.scroll_target_y = self.scroll_y = top
             finally:
                 self._following = False
+        # Textual moves the thumb only while the bar is shown, and history arrives before layout shows it.
+        if self.show_vertical_scrollbar and self.vertical_scrollbar.position != self.scroll_y:
+            self.vertical_scrollbar.position = self.scroll_y
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
-        """The scrollbar was moved: the view follows it."""
+        """The scrollbar was moved: the view follows it.
+
+        Not when Textual clamps the position to a smaller range, as when the pane grows before
+        the board does: the view stays, and the next tick puts the scrollbar back on it.
+        """
         super().watch_scroll_y(old_value, new_value)
-        if self._following or self.scrollback is None:
+        if self._following or self.scrollback is None or old_value > self.max_scroll_y:
             return
         rows = round(new_value) - (self._history_rows() - self._chrome.view_offset())
         if rows:

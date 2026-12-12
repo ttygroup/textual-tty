@@ -41,6 +41,26 @@ async def test_history_is_the_virtual_height_and_the_view_starts_at_the_bottom()
         assert term.render_line(0).text.startswith("line 21")
 
 
+async def test_the_scrollbar_thumb_shows_the_view_at_the_bottom():
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        term, _ = await _scrolled(app, pilot)
+        assert term.vertical_scrollbar.position == HISTORY
+
+
+async def test_growing_the_pane_leaves_the_view_on_the_live_screen():
+    # Textual clamps the scroll position while the pane is taller than the board it hasn't resized yet.
+    app = TerminalApp(["sleep", "60"])
+    async with app.run_test(size=(40, 10)) as pilot:
+        term, _ = await _scrolled(app, pilot)
+        await pilot.resize_terminal(40, 14)
+        await pilot.pause(0.2)
+        assert term.board.height == 14
+        assert term._chrome.view_offset() == 0
+        assert term.scroll_y == term.max_scroll_y
+        assert term.vertical_scrollbar.position == term.scroll_y
+
+
 async def test_the_scrollbar_column_is_kept_so_history_never_resizes_the_board():
     app = TerminalApp(["sleep", "60"])
     async with app.run_test(size=(40, 10)) as pilot:
