@@ -27,7 +27,8 @@ async def test_sgr_colors_reach_the_strip():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed("\x1b[31;1mred bold")
+        term.feed("\x1b[31;1mred bold")
+        await pilot.pause(0.1)  # a tick draws it
         strip = term.render_line(0)
         segment = strip._segments[0]
         assert segment.text.startswith("red bold")
@@ -43,7 +44,7 @@ async def test_strip_is_padded_to_widget_width():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed("hi")
+        term.feed("hi")
         assert term.render_line(0).cell_length == term.size.width
 
 
@@ -53,7 +54,8 @@ async def test_cursor_renders_in_cursor_colour_when_focused():
         term = app.query_one(Terminal)
         term.focus()
         await pilot.pause()
-        term.board.parser.feed("abc")
+        term.feed("abc")
+        await pilot.pause(0.1)  # a tick draws it
         assert term.port.cursor == (3, 0)
         cursor_rgb = term.board.palette.cursor
         strip = term.render_line(0)
@@ -64,7 +66,7 @@ async def test_cursor_renders_in_cursor_colour_when_focused():
         app.set_focus(None)
         await pilot.pause()
         strip = term.render_line(0)
-        assert all(not (segment.style and segment.style.bgcolor) for segment in strip._segments)
+        assert all(segment.style.bgcolor.triplet != cursor_rgb for segment in strip._segments)
 
 
 async def test_cursor_shape_underline():
@@ -73,11 +75,12 @@ async def test_cursor_shape_underline():
         term = app.query_one(Terminal)
         term.focus()
         await pilot.pause()
-        term.board.parser.feed("x\x1b[4 q")  # DECSCUSR 4: steady underline
+        term.feed("x\x1b[4 q")  # DECSCUSR 4: steady underline
+        await pilot.pause(0.1)  # a tick draws it
         strip = term.render_line(0)
         cursor_segment = strip._segments[1]
         assert cursor_segment.style.underline is True
-        assert cursor_segment.style.bgcolor is None
+        assert cursor_segment.style.bgcolor.triplet != term.board.palette.cursor
 
 
 async def test_blinking_cursor_phase_hides_cursor():
@@ -86,11 +89,13 @@ async def test_blinking_cursor_phase_hides_cursor():
         term = app.query_one(Terminal)
         term.focus()
         await pilot.pause()
-        term.board.parser.feed("x\x1b[1 q")  # DECSCUSR 1: blinking block
+        term.feed("x\x1b[1 q")  # DECSCUSR 1: blinking block
+        await pilot.pause(0.1)  # a tick draws it
         assert term.port.cursor_blinking
         term._cursor_phase = False  # the half-period the timer toggles into
+        cursor_rgb = term.board.palette.cursor
         strip = term.render_line(0)
-        assert all(not (segment.style and segment.style.bgcolor) for segment in strip._segments)
+        assert all(segment.style.bgcolor.triplet != cursor_rgb for segment in strip._segments)
 
 
 async def test_osc4_redefines_a_colour_and_invalidates_the_cache():
@@ -98,9 +103,9 @@ async def test_osc4_redefines_a_colour_and_invalidates_the_cache():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed("\x1b[31mred")
+        term.feed("\x1b[31mred")
         await pilot.pause(0.1)  # a tick caches the conversion
-        term.board.parser.feed("\x1b]4;1;#123456\x07")
+        term.feed("\x1b]4;1;#123456\x07")
         await pilot.pause(0.1)  # a tick sees the new palette generation
         segment = term.render_line(0)._segments[0]
         assert segment.style.color.triplet == (0x12, 0x34, 0x56)
@@ -111,7 +116,7 @@ async def test_osc11_tints_the_widget_background():
     async with app.run_test(size=(40, 10)) as pilot:
         term = app.query_one(Terminal)
         await pilot.pause()
-        term.board.parser.feed("\x1b]11;#204060\x07")
+        term.feed("\x1b]11;#204060\x07")
         await pilot.pause(0.1)
         assert term.styles.background.rgb == (0x20, 0x40, 0x60)
 
@@ -138,5 +143,5 @@ async def test_tick_repaints_only_dirty_rows():
         await pilot.pause()  # let the startup frames settle
         page = term.port.page
         seen = page.observe()
-        term.board.parser.feed("\x1b[5;1Hxyz")
+        term.feed("\x1b[5;1Hxyz")
         assert page.changed_rows(seen) == [4]

@@ -1,8 +1,10 @@
 """Monitor: a Textual widget that renders a bittty Board's video memory.
 
 A monitor is chrome that only displays: board in, cells out. It has no child
-process, no keyboard, and no capabilities to report — players, recorders and
-preview panes compose one directly (`Monitor(size=(80, 24))`, then `feed()`).
+process and no keyboard — players, recorders and preview panes compose one
+directly (`Monitor(size=(80, 24))`, then `feed()`). What it draws comes from
+bittty's compositor: images, soft fonts, the palette (blinking text and the
+cursor in its partners, where it has them), reverse screen and the Tek tube.
 `Terminal` subclasses it and adds the terminal-ness: process lifecycle, input
 forwarding, caps, window messages.
 
@@ -13,9 +15,11 @@ drives the board from the widget's layout size.)
 
 from __future__ import annotations
 
+import time
 import webbrowser
 
-from bittty import Board
+from bittty import Board, TerminalCaps
+from bittty.terminals import Compositor
 from bittty.terminals import Terminal as Chrome
 from rich.segment import Segment
 from rich.style import Style as RichStyle
@@ -56,9 +60,17 @@ class MonitorChrome(Chrome):
     def on_sync_output(self, enabled: bool) -> None:
         self.widget.set_sync_output(enabled)
 
+    def on_tek(self, active: bool, crosshair: bool) -> None:
+        if self.widget.compositor.show_tek(active, self.port.width, self.port.height):
+            self.widget._dirty = True
+
+    def on_reverse_screen(self, enabled: bool) -> None:
+        self.widget.compositor.set_reverse_screen(enabled)
+        self.widget._dirty = True
+
 
 class Monitor(Widget):
-    """A read-only view of a bittty Board: video memory rendered as strips."""
+    """A read-only view of a bittty Board: the compositor's drawing of it, rendered as strips."""
 
     can_focus = False
     CHROME: type[MonitorChrome] = MonitorChrome
@@ -92,8 +104,12 @@ class Monitor(Widget):
         self.board = board if board is not None else Board(width=size[0], height=size[1])
         self._chrome = self.CHROME(self)
         self._chrome.attach()
+        # Textual composites truecolor and brings it down for the real terminal itself.
+        self._chrome.set_caps(TerminalCaps(color_depth="truecolor"))
+        self.compositor = Compositor(self._chrome)
+        self._rows: list[list] = []  # each row's cells as the compositor last drew them
+        self._cursor: tuple[int, int] | None = None  # the cursor drawn here, when the compositor leaves it to us
         self._dirty = False
-        self._last_cursor: tuple[int, int] | None = None  # cursor cell drawn last frame
         self._style_cache: dict = {}  # bittty Style -> Rich Style, valid for one palette generation
         self._palette_gen = -1
         self._sync = False  # mode 2026: hold repaints until the feed releases the frame
@@ -136,9 +152,9 @@ class Monitor(Widget):
             return
         self._palette_gen = palette.generation
         self._style_cache.clear()
+        self._dirty = True  # the compositor draws every row in the new colours
         self.styles.color = TextualColor(*palette.foreground)
         self.styles.background = TextualColor(*palette.background)
-        self.refresh()
 
     def _to_rich(self, style) -> RichStyle:
         cached = self._style_cache.get(style)
@@ -155,26 +171,37 @@ class Monitor(Widget):
         board_size = (self.port.width, self.port.height)
         if board_size != self._board_size:
             self._board_size = board_size
+            self.compositor.resize(*board_size)
             self._board_size_changed(board_size)
+        if self.compositor.tick(time.monotonic()):
+            self._dirty = True
         if not self._dirty or self._sync:
             return
         self._dirty = False
 
-        rows = set(self._chrome.damaged_rows())
+        columns, height = board_size
+        frame = self.compositor.frame(columns, height)
+        rows = self._rows
+        del rows[height:]
+        rows += [[] for _ in range(height - len(rows))]
+        if frame.scrolled > 0:
+            rows[:] = rows[frame.scrolled :] + [[] for _ in range(frame.scrolled)]
+        elif frame.scrolled < 0:
+            rows[:] = [[] for _ in range(-frame.scrolled)] + rows[: frame.scrolled]
+        for y, cells in frame.rows.items():
+            rows[y] = cells
+        changed = set(frame.rows)
 
-        # Cursor motion doesn't touch video memory, so track its row ourselves.
-        cursor = self.port.cursor
-        if cursor != self._last_cursor:
-            for old in (self._last_cursor, cursor):
-                if old is not None:
-                    rows.add(old[1])
-            self._last_cursor = cursor
+        # The cursor drawn here isn't in video memory: repaint the rows it leaves and enters.
+        if frame.cursor != self._cursor:
+            changed |= {cursor[1] for cursor in (self._cursor, frame.cursor) if cursor is not None}
+            self._cursor = frame.cursor
 
-        if len(rows) >= self.size.height:
+        if frame.scrolled or len(changed) >= self.size.height:
             self.refresh()
-        else:
+        elif changed:
             width = self.size.width
-            self.refresh(*(Region(0, y, width, 1) for y in rows))
+            self.refresh(*(Region(0, y, width, 1) for y in changed))
 
     # --- sizing: board -> widget --- #
 
@@ -187,8 +214,8 @@ class Monitor(Widget):
     # --- cursor --- #
 
     def _cursor_shown(self) -> bool:
-        """Whether the cursor is composited at all (blink phase aside)."""
-        return self.port.cursor is not None
+        """Whether the cursor is drawn here at all (blink phase aside): the compositor leaves it to us."""
+        return self._cursor is not None
 
     def _cursor_style(self, base: RichStyle) -> RichStyle:
         """The cursor cell's style: shape-aware (DECSCUSR), coloured by OSC 12.
@@ -210,18 +237,17 @@ class Monitor(Widget):
             self._refresh_cursor_row()
 
     def _refresh_cursor_row(self) -> None:
-        if self.port.cursor is not None:
-            self.refresh(Region(0, self.port.cursor[1], self.size.width, 1))
+        if self._cursor is not None:
+            self.refresh(Region(0, self._cursor[1], self.size.width, 1))
 
     # --- rendering --- #
 
     def render_line(self, y: int) -> Strip:
-        page = self.port.page
         width = self.size.width
-        if y >= page.height:
+        if y >= len(self._rows):
             return Strip.blank(width)
 
-        cursor = self.port.cursor
+        cursor = self._cursor
         cursor_x = -1
         if cursor is not None and self._cursor_shown() and self._cursor_phase and y == cursor[1]:
             cursor_x = cursor[0]
@@ -229,8 +255,7 @@ class Monitor(Widget):
         segments = []
         run: list[str] = []
         run_style = None
-        row = page.grid[y]
-        for x, (style, char) in enumerate(row[:width]):
+        for x, (style, char) in enumerate(self._rows[y][:width]):
             if x == cursor_x:
                 if run:
                     segments.append(Segment("".join(run), self._to_rich(run_style)))
