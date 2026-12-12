@@ -53,7 +53,7 @@ class TerminalWindow(Window):
     # --- board registers follow the real window (queries then report the truth) --- #
 
     def _sync_position_register(self) -> None:
-        self.terminal.board.console.window_position = (self.offset.x, self.offset.y)
+        self.terminal.board.window.position = (self.offset.x, self.offset.y)
 
     def _position_window(self) -> None:
         super()._position_window()
