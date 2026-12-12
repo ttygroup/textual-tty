@@ -1,7 +1,7 @@
 [project]
 name = "textual_tty"
 description = "A tty for Textual UIs"
-version = "0.6.0"
+version = "0.6.1"
 authors = [
     { name = "Gareth Davidson", email = "gaz@bitplane.net" }
 ]
@@ -19,7 +19,7 @@ classifiers = [
 
 dependencies = [
     "textual>=8.2",
-    "bittty>=0.5.1,<0.6",
+    "bittty>=0.6.0,<0.7",
     "pywinpty ; sys_platform == 'win32'",
 ]
 
